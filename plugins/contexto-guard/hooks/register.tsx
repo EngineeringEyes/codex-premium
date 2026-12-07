@@ -78,11 +78,8 @@ export const register: Register = on => {
     const result = await next(e)
     try {
       const percent = (await read($, history)).at(-1)?.percent ?? 0
-      const isPending = await read($, pending)
-      if (percent < WARN && !isPending) return result
-      const text = isPending
-        ? `contexto-guard: la compactación automática está EN ESPERA del permiso del usuario (contexto al ${percent}%). Empieza tu respuesta con una línea: "⏸ Compactación en espera (${percent}%): escribe /compact para compactar ahora o /permitir-compactar para dejar pasar la automática."`
-        : `contexto-guard: el contexto está al ${percent}%. Empieza tu respuesta con una línea: "⚠ Contexto al ${percent}%: pronto habrá que compactar. Escribe /compact cuando quieras o /permitir-compactar para dejar pasar la automática."`
+      if (percent < WARN) return result
+      const text = `contexto-guard: el contexto está al ${percent}%. Empieza tu respuesta con una línea: "⚠ Contexto al ${percent}%: pronto habrá que compactar. Escribe /compact cuando quieras."`
       return { ...result, sections: [...result.sections, { id: 'contexto-guard', text, scope: 'session' as const }] }
     } catch {
       return result
@@ -105,28 +102,8 @@ export const register: Register = on => {
   })
 
   on('session.compact', async ($, e, next) => {
-    if (e.trigger === 'precompute') return next(e)
-
-    if (e.trigger === 'auto') {
-      const hold = await (async () => {
-        if (await read($, approved)) return false
-        const { context } = await $.session.usage()
-        if ((context.percent ?? 0) < HARD) return true
-        $.ui.toast(`Contexto al ${context.percent}%: se compacta para no superar el límite.`)
-        return false
-      })().catch(() => false) // ante cualquier fallo, no bloquear la compactación
-      if (hold) {
-        await update($, pending, () => true).catch(() => undefined)
-        await update($, bandHidden, () => false).catch(() => undefined)
-        $.ui.toast('Compactación automática en espera: pulsa "Permitir y compactar".')
-        return { skip: 'esperando tu permiso: escribe /compact para compactar ahora o /permitir-compactar' }
-      }
-    }
-
     const result = await next(e)
     if (!('skip' in result && result.skip)) {
-      await update($, approved, () => false)
-      await update($, pending, () => false)
       await update($, history, list => [...list, { percent: 0, tokens: 0 }].slice(-40))
       $.ui.toast('Conversación compactada.')
     }
