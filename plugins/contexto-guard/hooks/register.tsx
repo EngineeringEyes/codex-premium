@@ -7,6 +7,14 @@ const PANE = 'contexto'
 const WARN = 70 // % del contexto a partir del cual se avisa
 const HARD = 95 // por encima de esto la compactación automática no se bloquea (evita un error por contexto lleno)
 const BAR = 30
+// Ventana efectiva: aunque el panel muestre 1M, en la práctica la compactación llega hacia 367k
+// (92 % de 400k). Los % se calculan sobre la menor de las dos para avisar a tiempo.
+const REAL_WINDOW = 400_000
+
+type Usage = { tokens?: number; window: number; percent?: number }
+const effWindow = (c: Usage) => Math.min(c.window || REAL_WINDOW, REAL_WINDOW)
+const pct = (c: Usage) =>
+  c.tokens !== undefined ? Math.round((c.tokens / effWindow(c)) * 100) : (c.percent ?? 0)
 
 const history = atom({ plugin: 'contexto-guard', key: 'history' } as const, [], {
   shape: 'history-1',
@@ -56,14 +64,14 @@ export const register: Register = on => {
   on('command.run', { command: 'contexto' }, async $ => {
     await $.ui.open({ id: PANE, title: 'Contexto' })
     const { context } = await $.session.usage()
-    const percent = context.percent ?? 0
+    const percent = pct(context)
     const estado = (await read($, pending))
       ? 'compactación automática EN ESPERA: escribe /compact para compactar ya, o /permitir-compactar'
       : (await read($, approved))
         ? 'próxima compactación automática permitida'
         : `se pedirá permiso antes de compactar (salvo >= ${HARD}%)`
     return {
-      text: `Contexto: ${bar(percent, 20)} ${percent}% (${k(context.tokens ?? 0)} / ${k(context.window)}) · ${estado}`,
+      text: `Contexto: ${bar(percent, 20)} ${percent}% (${k(context.tokens ?? 0)} / ${k(effWindow(context))} efectivos; el panel muestra ${k(context.window)}) · ${estado}`,
     }
   })
 
@@ -92,13 +100,14 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
     const { context } = await $.session.usage()
-    if (context.percent !== undefined) {
+    if (context.percent !== undefined || context.tokens !== undefined) {
+      const percent = pct(context)
       const prev = (await read($, history)).at(-1)?.percent ?? 0
-      const sample: Sample = { percent: context.percent, tokens: context.tokens ?? 0 }
+      const sample: Sample = { percent, tokens: context.tokens ?? 0 }
       await update($, history, list => [...list, sample].slice(-40))
-      if (prev < WARN && context.percent >= WARN) {
+      if (prev < WARN && percent >= WARN) {
         await update($, bandHidden, () => false)
-        $.ui.toast(`Contexto al ${context.percent}%: pronto se compactará la conversación.`)
+        $.ui.toast(`Contexto al ${percent}% de la ventana efectiva: pronto se compactará la conversación.`)
       }
     }
     return result
@@ -111,8 +120,9 @@ export const register: Register = on => {
       const hold = await (async () => {
         if (await read($, approved)) return false
         const { context } = await $.session.usage()
-        if ((context.percent ?? 0) < HARD) return true
-        $.ui.toast(`Contexto al ${context.percent}%: se compacta para no superar el límite.`)
+        const percent = pct(context)
+        if (percent < HARD) return true
+        $.ui.toast(`Contexto al ${percent}%: se compacta para no superar el límite.`)
         return false
       })().catch(() => false) // ante cualquier fallo, no bloquear la compactación
       if (hold) {
@@ -171,13 +181,13 @@ export const register: Register = on => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const { context } = await $.session.usage({ breakdown: 'summary' })
     const bd = context.breakdown
-    const percent = context.percent ?? 0
+    const percent = pct(context)
     const list = await read($, history)
     const isPending = await read($, pending)
     const isOk = await read($, approved)
     const threshold =
       bd?.autoCompactThreshold !== undefined
-        ? Math.round((bd.autoCompactThreshold / context.window) * 100)
+        ? Math.min(92, Math.round((bd.autoCompactThreshold / effWindow(context)) * 100)) // 92 % = umbral observado en la nube
         : undefined
     const rows = (bd?.categories ?? []).filter(c => c.kind !== 'deferred' && c.tokens > 0)
     const total = bd?.rawMaxTokens ?? context.window
@@ -189,7 +199,7 @@ export const register: Register = on => {
           {bar(percent)} {percent}%
         </Text>
         <Text dimColor>
-          {k(context.tokens ?? 0)} de {k(context.window)} tokens
+          {k(context.tokens ?? 0)} de {k(effWindow(context))} tokens efectivos (panel: {k(context.window)})
           {threshold !== undefined ? ` · auto-compactación ≈ ${threshold}%` : ''}
           {bd && !bd.isAutoCompactEnabled ? ' · auto-compactación desactivada' : ''}
         </Text>
